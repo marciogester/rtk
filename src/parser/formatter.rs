@@ -51,6 +51,9 @@ impl TokenFormatter for TestResult {
         // Always surface skipped/pending tests — hiding them lets coverage gaps
         // (test.skip / it.skip / xfail) accumulate invisibly.
         let mut summary = format!("PASS ({}) FAIL ({})", self.passed, self.failed);
+        if self.suites_failed > 0 {
+            summary.push_str(&format!(" SUITES-FAIL ({})", self.suites_failed));
+        }
         if self.skipped > 0 {
             summary.push_str(&format!(" skipped ({})", self.skipped));
         }
@@ -83,6 +86,13 @@ impl TokenFormatter for TestResult {
             self.passed, self.failed, self.skipped, self.total
         )];
 
+        if self.suites_failed > 0 {
+            lines.push(format!(
+                "Suites: {} failed to run (tests inside never executed)",
+                self.suites_failed
+            ));
+        }
+
         if !self.failures.is_empty() {
             lines.push("\nFailures:".to_string());
             for (idx, failure) in self.failures.iter().enumerate() {
@@ -109,10 +119,16 @@ impl TokenFormatter for TestResult {
     }
 
     fn format_ultra(&self) -> String {
+        let suites = if self.suites_failed > 0 {
+            format!(" [suite-x]{}", self.suites_failed)
+        } else {
+            String::new()
+        };
         format!(
-            "[ok]{} [x]{} [skip]{} ({}ms)",
+            "[ok]{} [x]{}{} [skip]{} ({}ms)",
             self.passed,
             self.failed,
+            suites,
             self.skipped,
             self.duration_ms.unwrap_or(0)
         )
@@ -225,6 +241,7 @@ mod tests {
             passed,
             failed: failures.len(),
             skipped: 0,
+            suites_failed: 0,
             duration_ms: Some(1500),
             failures,
         }
