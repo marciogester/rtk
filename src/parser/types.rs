@@ -9,6 +9,10 @@ pub struct TestResult {
     pub passed: usize,
     pub failed: usize,
     pub skipped: usize,
+    /// Suites that failed without running their tests (e.g. load/collect errors).
+    /// These don't count toward `failed`, so they must be surfaced separately.
+    #[serde(default)]
+    pub suites_failed: usize,
     pub duration_ms: Option<u64>,
     pub failures: Vec<TestFailure>,
 }

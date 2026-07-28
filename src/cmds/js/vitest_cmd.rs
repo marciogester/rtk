@@ -28,6 +28,8 @@ struct VitestJsonOutput {
     num_failed_tests: usize,
     #[serde(rename = "numPendingTests", default)]
     num_pending_tests: usize,
+    #[serde(rename = "numFailedTestSuites", default)]
+    num_failed_test_suites: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +37,10 @@ struct VitestTestFile {
     name: String,
     #[serde(rename = "assertionResults")]
     assertion_results: Vec<VitestTest>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +78,7 @@ impl OutputParser for VitestParser {
                     passed: json.num_passed_tests,
                     failed: json.num_failed_tests,
                     skipped: json.num_pending_tests,
+                    suites_failed: json.num_failed_test_suites,
                     duration_ms: None,
                     failures,
                 };
@@ -99,8 +106,10 @@ fn extract_failures_from_json(json: &VitestJsonOutput) -> Vec<TestFailure> {
     let mut failures = Vec::new();
 
     for file in &json.test_results {
+        let mut file_had_failed_test = false;
         for test in &file.assertion_results {
             if test.status == "failed" {
+                file_had_failed_test = true;
                 let error_message = test.failure_messages.join("\n");
                 failures.push(TestFailure {
                     test_name: test.full_name.clone(),
@@ -109,6 +118,24 @@ fn extract_failures_from_json(json: &VitestJsonOutput) -> Vec<TestFailure> {
                     stack_trace: None,
                 });
             }
+        }
+
+        // A suite can fail before any test runs (import/collect error). It has
+        // status "failed" with the error in `message` and no failed assertions —
+        // without this entry the run looks green while tests silently never ran.
+        if !file_had_failed_test && file.status.as_deref() == Some("failed") {
+            let error_message = file
+                .message
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("suite failed to run (no tests executed)")
+                .to_string();
+            failures.push(TestFailure {
+                test_name: format!("[suite] {}", file.name),
+                file_path: file.name.clone(),
+                error_message,
+                stack_trace: None,
+            });
         }
     }
 
@@ -157,6 +184,7 @@ fn extract_stats_regex(output: &str) -> Option<TestResult> {
             passed,
             failed,
             skipped: 0,
+            suites_failed: 0,
             duration_ms,
             failures: extract_failures_regex(&clean_output),
         })
@@ -438,6 +466,68 @@ mod tests {
         assert_eq!(data.passed, 13);
         assert_eq!(data.failed, 0);
         assert_eq!(data.duration_ms, None);
+    }
+
+    #[test]
+    fn test_vitest_parser_suite_load_failure_is_not_silent() {
+        // Real-world shape: suite crashed on import ("localStorage is not defined"),
+        // so 0 tests ran — numFailedTests is 0 but numFailedTestSuites is 1.
+        let json = r#"{
+            "numTotalTestSuites": 1,
+            "numPassedTestSuites": 0,
+            "numFailedTestSuites": 1,
+            "numTotalTests": 0,
+            "numPassedTests": 0,
+            "numFailedTests": 0,
+            "numPendingTests": 0,
+            "success": false,
+            "testResults": [{
+                "assertionResults": [],
+                "status": "failed",
+                "message": "localStorage is not defined",
+                "name": "/repo/src/utils/salvar.test.ts"
+            }],
+            "startTime": 1000
+        }"#;
+
+        let result = VitestParser::parse(json);
+        assert_eq!(result.tier(), 1);
+        let data = result.unwrap();
+
+        assert_eq!(data.suites_failed, 1);
+        assert_eq!(data.failures.len(), 1);
+        assert_eq!(data.failures[0].error_message, "localStorage is not defined");
+
+        let compact = data.format(FormatMode::Compact);
+        assert!(compact.contains("SUITES-FAIL (1)"), "compact: {}", compact);
+        assert!(compact.contains("localStorage is not defined"));
+    }
+
+    #[test]
+    fn test_vitest_parser_failed_suite_with_failed_tests_not_double_counted() {
+        // Suite marked failed because a test inside failed: the assertion failure
+        // is already listed, so no synthetic [suite] entry should be added.
+        let json = r#"{
+            "numFailedTestSuites": 1,
+            "numTotalTests": 2,
+            "numPassedTests": 1,
+            "numFailedTests": 1,
+            "numPendingTests": 0,
+            "testResults": [{
+                "assertionResults": [
+                    {"fullName": "adds", "status": "passed", "failureMessages": []},
+                    {"fullName": "breaks", "status": "failed", "failureMessages": ["boom"]}
+                ],
+                "status": "failed",
+                "message": "",
+                "name": "/repo/a.test.ts"
+            }],
+            "startTime": 1000
+        }"#;
+
+        let data = VitestParser::parse(json).unwrap();
+        assert_eq!(data.failures.len(), 1);
+        assert_eq!(data.failures[0].test_name, "breaks");
     }
 
     #[test]

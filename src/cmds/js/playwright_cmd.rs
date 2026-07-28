@@ -100,6 +100,7 @@ impl OutputParser for PlaywrightParser {
                     passed: json.stats.expected,
                     failed: json.stats.unexpected,
                     skipped: json.stats.skipped,
+                    suites_failed: 0,
                     duration_ms: Some(json.stats.duration as u64),
                     failures,
                 };
@@ -206,6 +207,7 @@ fn extract_playwright_regex(output: &str) -> Option<TestResult> {
             passed,
             failed,
             skipped,
+            suites_failed: 0,
             duration_ms,
             failures: extract_failures_regex(&clean_output),
         })
